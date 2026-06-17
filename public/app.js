@@ -1,0 +1,345 @@
+const socket = io();
+const app = document.querySelector("#app");
+const toast = document.querySelector("#toast");
+const badge = document.querySelector("#connectionBadge");
+
+let role = null;
+let currentPin = null;
+let questionCounter = 0;
+let timerId = null;
+let progress = { answered: 0, totalPlayers: 0 };
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>'"]/g, (char) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;"
+  })[char]);
+}
+
+function notify(message) {
+  toast.textContent = message;
+  toast.classList.add("show");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => toast.classList.remove("show"), 2600);
+}
+
+function useTemplate(id) {
+  clearInterval(timerId);
+  app.replaceChildren(document.querySelector(id).content.cloneNode(true));
+}
+
+function showHome() {
+  role = null;
+  currentPin = null;
+  useTemplate("#homeTemplate");
+  document.querySelector("#joinForm").addEventListener("submit", joinGame);
+}
+
+function showEditor() {
+  useTemplate("#editorTemplate");
+  questionCounter = 0;
+  addQuestion({
+    prompt: "",
+    answers: ["", "", "", ""],
+    correctIndex: 0,
+    duration: 20,
+    points: 1000
+  });
+  document.querySelector("#quizForm").addEventListener("submit", createGame);
+}
+
+function addQuestion(data = {}) {
+  const fragment = document.querySelector("#questionEditorTemplate").content.cloneNode(true);
+  const card = fragment.querySelector(".question-card");
+  card.dataset.id = String(++questionCounter);
+  card.querySelector('[name="prompt"]').value = data.prompt || "";
+  card.querySelector('[name="type"]').value = data.type || "choice";
+  card.querySelector('[name="duration"]').value = String(data.duration || 20);
+  card.querySelector('[name="points"]').value = String(data.points ?? 1000);
+  card.querySelector('[name="mediaType"]').value = data.mediaType || "none";
+  card.querySelector('[name="mediaUrl"]').value = data.mediaUrl || "";
+  card.querySelector('[name="correctText"]').value = data.correctText || "";
+  card.querySelectorAll('[name="answer"]').forEach((input, index) => {
+    input.value = data.answers?.[index] || "";
+  });
+  const correct = card.querySelector(`[name="correct"][value="${data.correctIndex ?? 0}"]`);
+  if (correct) correct.checked = true;
+  wireQuestionCard(card);
+  document.querySelector("#questionList").append(card);
+  renumberQuestions();
+}
+
+function wireQuestionCard(card) {
+  card.querySelector('[name="type"]').addEventListener("change", () => updateQuestionFields(card));
+  card.querySelector('[name="mediaType"]').addEventListener("change", () => updateQuestionFields(card));
+  updateQuestionFields(card);
+}
+
+function updateQuestionFields(card) {
+  const isText = card.querySelector('[name="type"]').value === "text";
+  card.querySelector(".choice-fields").classList.toggle("is-hidden", isText);
+  card.querySelector(".text-fields").classList.toggle("is-hidden", !isText);
+  card.querySelectorAll('[name="answer"], [name="correct"]').forEach((input) => input.disabled = isText);
+  card.querySelector('[name="correctText"]').disabled = !isText;
+
+  const hasMedia = card.querySelector('[name="mediaType"]').value !== "none";
+  card.querySelector(".media-url").classList.toggle("is-hidden", !hasMedia);
+  card.querySelector('[name="mediaUrl"]').disabled = !hasMedia;
+}
+
+function renumberQuestions() {
+  document.querySelectorAll(".question-card").forEach((card, index) => {
+    card.querySelector("[data-question-number]").textContent = `Вопрос ${index + 1}`;
+  });
+}
+
+function serializeQuiz(form) {
+  return {
+    title: form.elements.title.value,
+    questions: [...form.querySelectorAll(".question-card")].map((card) => {
+      const type = card.querySelector('[name="type"]').value;
+      const question = {
+        prompt: card.querySelector('[name="prompt"]').value,
+        type,
+        duration: Number(card.querySelector('[name="duration"]').value),
+        points: Number(card.querySelector('[name="points"]').value),
+        mediaType: card.querySelector('[name="mediaType"]').value,
+        mediaUrl: card.querySelector('[name="mediaUrl"]').value
+      };
+      if (type === "choice") {
+        question.answers = [...card.querySelectorAll('[name="answer"]')].map((input) => input.value);
+        question.correctIndex = Number(card.querySelector('[name="correct"]:checked')?.value || 0);
+      } else {
+        question.correctText = card.querySelector('[name="correctText"]').value;
+      }
+      return question;
+    })
+  };
+}
+
+function createGame(event) {
+  event.preventDefault();
+  const error = event.currentTarget.querySelector("[data-error]");
+  error.textContent = "";
+  role = "host";
+  socket.emit("host:create", serializeQuiz(event.currentTarget), (response) => {
+    if (!response.ok) {
+      role = null;
+      error.textContent = response.error;
+      return;
+    }
+    currentPin = response.pin;
+  });
+}
+
+function joinGame(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const error = form.querySelector("[data-error]");
+  error.textContent = "";
+  role = "player";
+  const payload = { pin: form.elements.pin.value, name: form.elements.name.value };
+  socket.emit("player:join", payload, (response) => {
+    if (!response.ok) {
+      role = null;
+      error.textContent = response.error;
+      return;
+    }
+    currentPin = payload.pin;
+  });
+}
+
+function renderLobby(data) {
+  currentPin = data.pin;
+  if (role === "host") {
+    app.innerHTML = `
+      <section class="game-shell">
+        <span class="pin-label">Подключайтесь на этом сайте по PIN</span>
+        <h1 class="pin">${escapeHtml(data.pin)}</h1>
+        <p class="room-title">${escapeHtml(data.title)}</p>
+        <div class="player-cloud">
+          ${data.players.map((p) => `<span class="player-chip ${p.connected ? "" : "offline"}">${escapeHtml(p.name)}</span>`).join("") || "<span class=\"waiting-copy\">Ждём первых участников…</span>"}
+        </div>
+        <button class="button button-primary button-large" data-start ${data.players.length ? "" : "disabled"}>Начать игру · ${data.players.length}</button>
+      </section>`;
+    app.querySelector("[data-start]").addEventListener("click", () => socket.emit("host:start"));
+  } else {
+    app.innerHTML = `
+      <section class="game-shell">
+        <div class="status-card card">
+          <div class="status-icon">✓</div>
+          <h1 class="waiting-title">Вы в игре!</h1>
+          <p class="waiting-copy">${escapeHtml(data.title)}<br>Ждём, когда ведущий начнёт.</p>
+        </div>
+      </section>`;
+  }
+}
+
+function mediaMarkup(question) {
+  if (!question.mediaUrl || question.mediaType === "none") return "";
+  const url = escapeHtml(question.mediaUrl);
+  if (question.mediaType === "image") {
+    return `<div class="media-stage"><img src="${url}" alt="Иллюстрация к вопросу"></div>`;
+  }
+  const youtubeId = getYoutubeId(question.mediaUrl);
+  if (youtubeId) {
+    return `<div class="media-stage"><iframe src="https://www.youtube-nocookie.com/embed/${youtubeId}?autoplay=1&mute=1" title="Видео к вопросу" allow="autoplay; encrypted-media" allowfullscreen></iframe></div>`;
+  }
+  return `<div class="media-stage"><video src="${url}" controls autoplay muted playsinline></video></div>`;
+}
+
+function getYoutubeId(value) {
+  try {
+    const url = new URL(value);
+    let id = "";
+    if (url.hostname === "youtu.be" || url.hostname.endsWith(".youtu.be")) id = url.pathname.slice(1).split("/")[0];
+    if (url.hostname === "youtube.com" || url.hostname.endsWith(".youtube.com")) id = url.searchParams.get("v") || url.pathname.split("/embed/")[1]?.split("/")[0] || "";
+    return /^[\w-]{6,20}$/.test(id) ? id : "";
+  } catch {}
+  return "";
+}
+
+function startTimer(endsAt) {
+  clearInterval(timerId);
+  const update = () => {
+    const seconds = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
+    const timer = document.querySelector("[data-timer]");
+    if (timer) timer.textContent = seconds;
+    if (seconds <= 0) clearInterval(timerId);
+  };
+  update();
+  timerId = setInterval(update, 250);
+}
+
+function renderQuestion(question) {
+  progress = { answered: 0, totalPlayers: progress.totalPlayers || 0 };
+  const answerMarkup = question.type === "choice"
+    ? `<div class="answers-grid">${question.answers.map((answer, index) => `<button class="answer-button" data-answer="${index}" ${role === "host" ? "disabled" : ""}>${escapeHtml(answer)}</button>`).join("")}</div>`
+    : role === "player"
+      ? `<form class="text-answer-form"><input name="answer" maxlength="120" placeholder="Введите ответ" required autocomplete="off"><button class="button button-primary">Ответить</button></form>`
+      : `<div class="card status-card"><p class="waiting-copy">Участники вводят ответ на своих устройствах</p></div>`;
+
+  app.innerHTML = `
+    <section class="question-view">
+      <div class="question-meta"><span>Вопрос ${question.index + 1} из ${question.total}</span><span class="timer" data-timer>—</span></div>
+      <h1>${escapeHtml(question.prompt)}</h1>
+      ${mediaMarkup(question)}
+      ${answerMarkup}
+      ${role === "host" ? `<p class="progress-copy" data-progress>Ответили: 0</p><button class="button button-ghost" data-reveal>Завершить вопрос</button>` : ""}
+    </section>`;
+
+  startTimer(question.endsAt);
+  if (role === "player") {
+    app.querySelectorAll("[data-answer]").forEach((button) => button.addEventListener("click", () => submitAnswer(button.dataset.answer)));
+    app.querySelector(".text-answer-form")?.addEventListener("submit", (event) => {
+      event.preventDefault();
+      submitAnswer(event.currentTarget.elements.answer.value);
+    });
+  } else {
+    app.querySelector("[data-reveal]").addEventListener("click", () => socket.emit("host:reveal"));
+  }
+}
+
+function submitAnswer(value) {
+  app.querySelectorAll("button, input").forEach((element) => element.disabled = true);
+  socket.emit("player:answer", { value }, (response) => {
+    if (!response.ok) {
+      notify(response.error);
+      return;
+    }
+    app.innerHTML = `
+      <section class="game-shell">
+        <div class="status-card card">
+          <div class="status-icon">${response.correct ? "⚡" : "✓"}</div>
+          <h1>${response.correct ? "Верно!" : "Ответ принят"}</h1>
+          <p class="score-flash">${response.correct ? `+${response.earned}` : "+0"}</p>
+          <p class="waiting-copy">Ждём остальных участников…</p>
+        </div>
+      </section>`;
+  });
+}
+
+function renderResults(data) {
+  clearInterval(timerId);
+  const maxCount = Math.max(1, ...(data.counts || []));
+  const answerBlock = data.type === "choice"
+    ? data.answers.map((answer, index) => `
+        <div class="bar-row">
+          <div class="bar-track ${index === data.correctIndex ? "correct" : ""}">
+            <div class="bar-fill" style="width:${(data.counts[index] / maxCount) * 100}%"></div>
+            <span class="bar-label">${index === data.correctIndex ? "✓ " : ""}${escapeHtml(answer)}</span>
+          </div><strong>${data.counts[index]}</strong>
+        </div>`).join("")
+    : `<p class="waiting-copy">Правильный ответ</p><h2>${escapeHtml(data.correctText)}</h2><p>${data.answered} ответов получено</p>`;
+
+  app.innerHTML = `
+    <section class="result-shell">
+      <span class="eyebrow">Промежуточный результат</span>
+      <h1>Как ответили?</h1>
+      <div class="result-layout">
+        <div class="result-card card"><h2>Ответы</h2>${answerBlock}</div>
+        <div class="result-card card"><h2>Лидеры</h2>${leaderboardMarkup(data.leaderboard)}</div>
+      </div>
+      ${role === "host" ? `<div class="result-actions"><button class="button button-primary button-large" data-next>Дальше</button></div>` : `<p class="waiting-copy result-actions">Следующий вопрос запускает ведущий</p>`}
+    </section>`;
+  app.querySelector("[data-next]")?.addEventListener("click", () => socket.emit("host:next"));
+}
+
+function leaderboardMarkup(players) {
+  return players.length
+    ? players.map((player, index) => `<div class="leader-row"><strong>${index + 1}</strong><span>${escapeHtml(player.name)}</span><strong>${player.score}</strong></div>`).join("")
+    : "<p class=\"waiting-copy\">Пока пусто</p>";
+}
+
+function renderFinished(data) {
+  clearInterval(timerId);
+  const winners = data.leaderboard.slice(0, 3);
+  app.innerHTML = `
+    <section class="result-shell">
+      <span class="eyebrow">Игра завершена</span>
+      <h1>${escapeHtml(data.title)}</h1>
+      <div class="podium">
+        ${winners[1] ? `<div class="podium-place"><span>2 · ${escapeHtml(winners[1].name)}</span><small>${winners[1].score}</small></div>` : ""}
+        ${winners[0] ? `<div class="podium-place"><span>1 · ${escapeHtml(winners[0].name)}</span><small>${winners[0].score}</small></div>` : ""}
+        ${winners[2] ? `<div class="podium-place"><span>3 · ${escapeHtml(winners[2].name)}</span><small>${winners[2].score}</small></div>` : ""}
+      </div>
+      <div class="result-card card">${leaderboardMarkup(data.leaderboard)}</div>
+      <div class="result-actions"><button class="button button-primary" data-action="home">На главную</button></div>
+    </section>`;
+}
+
+document.addEventListener("click", (event) => {
+  const action = event.target.closest("[data-action]")?.dataset.action;
+  if (action === "home") showHome();
+  if (action === "create") showEditor();
+  if (action === "add-question") addQuestion();
+  if (action === "remove-question") {
+    const cards = document.querySelectorAll(".question-card");
+    if (cards.length <= 1) return notify("Нужен хотя бы один вопрос");
+    event.target.closest(".question-card").remove();
+    renumberQuestions();
+  }
+});
+
+socket.on("connect", () => {
+  badge.textContent = "Онлайн";
+  badge.classList.remove("offline");
+});
+socket.on("disconnect", () => {
+  badge.textContent = "Нет связи";
+  badge.classList.add("offline");
+});
+socket.on("game:lobby", renderLobby);
+socket.on("game:question", renderQuestion);
+socket.on("game:progress", (data) => {
+  progress = data;
+  const node = document.querySelector("[data-progress]");
+  if (node) node.textContent = `Ответили: ${data.answered} из ${data.totalPlayers}`;
+});
+socket.on("game:results", renderResults);
+socket.on("game:finished", renderFinished);
+socket.on("game:closed", () => {
+  showHome();
+  notify("Ведущий закрыл комнату");
+});
+
+showHome();

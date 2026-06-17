@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#5b21b6">
+  <title>Quiz Live — интерактивные викторины</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="ambient ambient-one"></div>
+  <div class="ambient ambient-two"></div>
+
+  <header class="topbar">
+    <button class="brand" data-action="home" aria-label="На главную">
+      <span class="brand-mark">Q</span>
+      <span>Quiz Live</span>
+    </button>
+    <span id="connectionBadge" class="connection">Онлайн</span>
+  </header>
+
+  <main id="app" class="app" aria-live="polite"></main>
+
+  <div id="toast" class="toast" role="alert"></div>
+
+  <template id="homeTemplate">
+    <section class="hero">
+      <div class="hero-copy">
+        <span class="eyebrow">Играем вместе, где бы вы ни были</span>
+        <h1>Вопросы, азарт<br>и немного магии</h1>
+        <p>Создайте живую викторину с фото и видео или подключитесь к игре по PIN-коду.</p>
+        <button class="button button-primary button-large" data-action="create">Создать викторину</button>
+      </div>
+      <form id="joinForm" class="join-card card">
+        <div class="join-orbit">?</div>
+        <h2>Войти в игру</h2>
+        <label>PIN комнаты
+          <input name="pin" inputmode="numeric" maxlength="6" placeholder="123456" required autocomplete="one-time-code">
+        </label>
+        <label>Ваше имя
+          <input name="name" maxlength="24" placeholder="Например, Алекс" required autocomplete="nickname">
+        </label>
+        <button class="button button-dark" type="submit">Подключиться</button>
+        <p class="form-error" data-error></p>
+      </form>
+    </section>
+    <section class="feature-strip">
+      <article><span>01</span><h3>Создайте</h3><p>Добавьте вопросы, ответы и медиа.</p></article>
+      <article><span>02</span><h3>Пригласите</h3><p>Покажите участникам PIN комнаты.</p></article>
+      <article><span>03</span><h3>Играйте</h3><p>Смотрите результаты в реальном времени.</p></article>
+    </section>
+  </template>
+
+  <template id="editorTemplate">
+    <section class="editor-shell">
+      <div class="section-heading">
+        <div><span class="eyebrow">Конструктор</span><h1>Новая викторина</h1></div>
+        <button class="button button-ghost" data-action="home">Отмена</button>
+      </div>
+      <form id="quizForm">
+        <div class="card title-card">
+          <label>Название викторины
+            <input name="title" maxlength="100" value="Моя первая викторина" required>
+          </label>
+        </div>
+        <div id="questionList" class="question-list"></div>
+        <div class="editor-actions">
+          <button type="button" class="button button-ghost" data-action="add-question">+ Добавить вопрос</button>
+          <button type="submit" class="button button-primary">Создать комнату</button>
+        </div>
+        <p class="form-error" data-error></p>
+      </form>
+    </section>
+  </template>
+
+  <template id="questionEditorTemplate">
+    <article class="question-card card">
+      <div class="question-card-head">
+        <strong data-question-number></strong>
+        <button type="button" class="icon-button" data-action="remove-question" title="Удалить вопрос">×</button>
+      </div>
+      <label>Текст вопроса
+        <textarea name="prompt" maxlength="300" rows="2" placeholder="Введите вопрос…" required></textarea>
+      </label>
+      <div class="field-grid three">
+        <label>Тип ответа
+          <select name="type">
+            <option value="choice">Выбор варианта</option>
+            <option value="text">Текстовый ответ</option>
+          </select>
+        </label>
+        <label>Время
+          <select name="duration"><option>10</option><option selected>20</option><option>30</option><option>60</option><option>120</option></select>
+        </label>
+        <label>Баллы
+          <input name="points" type="number" min="0" max="5000" value="1000">
+        </label>
+      </div>
+      <div class="field-grid media-grid">
+        <label>Медиа
+          <select name="mediaType">
+            <option value="none">Без медиа</option><option value="image">Фото по URL</option><option value="video">Видео по URL</option>
+          </select>
+        </label>
+        <label class="media-url is-hidden">Ссылка на фото или видео
+          <input name="mediaUrl" type="url" placeholder="https://…">
+        </label>
+      </div>
+      <div class="choice-fields">
+        <p class="label-text">Варианты — отметьте правильный</p>
+        <div class="answer-editor-grid">
+          <label class="answer-edit"><input type="radio" name="correct" value="0" checked><input name="answer" maxlength="120" placeholder="Вариант 1" required></label>
+          <label class="answer-edit"><input type="radio" name="correct" value="1"><input name="answer" maxlength="120" placeholder="Вариант 2" required></label>
+          <label class="answer-edit"><input type="radio" name="correct" value="2"><input name="answer" maxlength="120" placeholder="Вариант 3" required></label>
+          <label class="answer-edit"><input type="radio" name="correct" value="3"><input name="answer" maxlength="120" placeholder="Вариант 4" required></label>
+        </div>
+      </div>
+      <div class="text-fields is-hidden">
+        <label>Правильный ответ
+          <input name="correctText" maxlength="120" placeholder="Регистр букв не учитывается">
+        </label>
+      </div>
+    </article>
+  </template>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
