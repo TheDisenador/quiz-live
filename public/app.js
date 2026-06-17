@@ -1,21 +1,53 @@
 const socket = io();
 const app = document.querySelector("#app");
 const toast = document.querySelector("#toast");
-const badge = document.querySelector("#connectionBadge");
-const HOST_TOKEN_KEY = "quiz-live-host-token";
-
-let hostToken = localStorage.getItem(HOST_TOKEN_KEY);
-if (!hostToken) {
-  hostToken = crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  localStorage.setItem(HOST_TOKEN_KEY, hostToken);
-}
+let badge = document.querySelector("#connectionBadge");
+const authArea = document.querySelector("#authArea");
 
 let role = null;
 let currentPin = null;
+let currentUser = null;
+let oauthConfigured = false;
+let editingQuizId = null;
 let questionCounter = 0;
 let timerId = null;
 let progress = { answered: 0, totalPlayers: 0 };
 let savedQuizzes = new Map();
+
+async function loadAuth() {
+  try {
+    const response = await fetch("/api/me");
+    const data = await response.json();
+    currentUser = data.user;
+    oauthConfigured = data.oauthConfigured;
+  } catch {
+    currentUser = null;
+  }
+  renderAuth();
+}
+
+function renderAuth() {
+  if (currentUser) {
+    authArea.innerHTML = `
+      <button class="user-pill" data-action="dashboard">
+        ${currentUser.avatarUrl ? `<img src="${escapeHtml(currentUser.avatarUrl)}" alt="">` : ""}
+        <span>${escapeHtml(currentUser.name)}</span>
+      </button>
+      <button class="logout-link" data-action="logout">Выйти</button>
+      <span id="connectionBadge" class="connection ${socket.connected ? "" : "offline"}">${socket.connected ? "Онлайн" : "Нет связи"}</span>`;
+  } else {
+    authArea.innerHTML = `
+      <button class="history-link" data-action="login">Войти ведущему</button>
+      <span id="connectionBadge" class="connection ${socket.connected ? "" : "offline"}">${socket.connected ? "Онлайн" : "Нет связи"}</span>`;
+  }
+  badge = document.querySelector("#connectionBadge");
+}
+
+function leaveActiveSession() {
+  if (!currentPin) return;
+  if (role === "host") socket.emit("host:close");
+  if (role === "player") socket.emit("player:leave");
+}
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>'"]/g, (char) => ({
@@ -36,15 +68,38 @@ function useTemplate(id) {
 }
 
 function showHome() {
+  leaveActiveSession();
   role = null;
   currentPin = null;
   useTemplate("#homeTemplate");
   document.querySelector("#joinForm").addEventListener("submit", joinGame);
 }
 
-function showEditor(quiz = null) {
+function showLogin() {
+  leaveActiveSession();
+  role = null;
+  currentPin = null;
+  app.innerHTML = `
+    <section class="login-card card">
+      <span class="eyebrow">Кабинет ведущего</span>
+      <h1>Ваши викторины — в одном месте</h1>
+      <p>Войдите через корпоративную или личную почту Google, чтобы заранее создавать викторины, запускать их позже и хранить историю результатов.</p>
+      ${oauthConfigured
+        ? `<a class="button button-primary google-button" href="/auth/google"><span class="google-mark">G</span>Войти через Google</a>`
+        : `<p class="form-error">Google‑авторизация ещё настраивается администратором.</p>`}
+    </section>`;
+}
+
+function showEditor(record = null) {
+  if (!currentUser) return showLogin();
+  leaveActiveSession();
+  role = null;
+  currentPin = null;
   useTemplate("#editorTemplate");
   questionCounter = 0;
+  editingQuizId = record?.id || null;
+  document.querySelector(".section-heading h1").textContent = record ? "Редактирование викторины" : "Новая викторина";
+  const quiz = record?.quiz || null;
   if (quiz) {
     document.querySelector('#quizForm [name="title"]').value = quiz.title;
     quiz.questions.forEach((question) => addQuestion(question));
@@ -61,18 +116,22 @@ function showEditor(quiz = null) {
 }
 
 async function showHistory() {
+  if (!currentUser) return showLogin();
+  leaveActiveSession();
+  role = null;
+  currentPin = null;
   clearInterval(timerId);
   app.innerHTML = `
     <section class="history-shell">
       <div class="section-heading">
-        <div><span class="eyebrow">Кабинет ведущего</span><h1>История игр</h1></div>
+        <div><span class="eyebrow">Кабинет ведущего</span><h1>Мои викторины</h1></div>
         <button class="button button-primary" data-action="create">Новая викторина</button>
       </div>
       <div class="history-loading card">Загружаем историю…</div>
     </section>`;
 
   try {
-    const response = await fetch("/api/history", { headers: { "x-host-token": hostToken } });
+    const response = await fetch("/api/quizzes");
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Не удалось загрузить историю");
     savedQuizzes = new Map(data.quizzes.map((item) => [item.id, item]));
@@ -105,7 +164,10 @@ function renderHistory(data) {
           <h2>${escapeHtml(item.title)}</h2>
           <p>${item.quiz.questions.length} ${plural(item.quiz.questions.length, "вопрос", "вопроса", "вопросов")} · ${item.sessions.length} ${plural(item.sessions.length, "игра", "игры", "игр")}</p>
         </div>
-        <button class="button button-primary" data-replay="${escapeHtml(item.id)}">Запустить снова</button>
+        <div class="quiz-actions">
+          <button class="button button-ghost" data-edit-quiz="${escapeHtml(item.id)}">Редактировать</button>
+          <button class="button button-primary" data-replay="${escapeHtml(item.id)}">Запустить</button>
+        </div>
       </div>
       ${item.sessions.length ? `<div class="session-list">${item.sessions.map(sessionMarkup).join("")}</div>` : `<p class="no-sessions">Эту викторину ещё не проводили до конца.</p>`}
     </article>`).join("");
@@ -208,25 +270,36 @@ function serializeQuiz(form) {
   };
 }
 
-function createGame(event) {
+async function createGame(event) {
   event.preventDefault();
-  const error = event.currentTarget.querySelector("[data-error]");
+  const form = event.currentTarget;
+  const error = form.querySelector("[data-error]");
   error.textContent = "";
-  role = "host";
-  socket.emit("host:create", { ...serializeQuiz(event.currentTarget), hostToken }, (response) => {
-    if (!response.ok) {
-      role = null;
-      error.textContent = response.error;
-      return;
+  const mode = event.submitter?.value || "save";
+  try {
+    const response = await fetch(editingQuizId ? `/api/quizzes/${editingQuizId}` : "/api/quizzes", {
+      method: editingQuizId ? "PUT" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(serializeQuiz(form))
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Не удалось сохранить викторину");
+    editingQuizId = data.id;
+    if (mode === "start") launchQuiz(data.id);
+    else {
+      notify("Викторина сохранена");
+      showHistory();
     }
-    currentPin = response.pin;
-  });
+  } catch (saveError) {
+    error.textContent = saveError.message;
+  }
 }
 
-function replayQuiz(item) {
+function launchQuiz(quizId) {
+  if (!currentUser) return showLogin();
   role = "host";
   app.innerHTML = `<section class="game-shell"><div class="status-card card"><h1>Создаём комнату…</h1></div></section>`;
-  socket.emit("host:create", { ...item.quiz, quizId: item.id, hostToken }, (response) => {
+  socket.emit("host:create", { quizId }, (response) => {
     if (!response.ok) {
       role = null;
       notify(response.error);
@@ -267,7 +340,11 @@ function renderLobby(data) {
         </div>
         <button class="button button-primary button-large" data-start ${data.players.length ? "" : "disabled"}>Начать игру · ${data.players.length}</button>
       </section>`;
-    app.querySelector("[data-start]").addEventListener("click", () => socket.emit("host:start"));
+    app.querySelector("[data-start]").addEventListener("click", (event) => {
+      event.currentTarget.disabled = true;
+      event.currentTarget.textContent = "Запускаем…";
+      socket.emit("host:start");
+    }, { once: true });
   } else {
     app.innerHTML = `
       <section class="game-shell">
@@ -416,8 +493,16 @@ function renderFinished(data) {
 document.addEventListener("click", (event) => {
   const action = event.target.closest("[data-action]")?.dataset.action;
   if (action === "home") showHome();
-  if (action === "create") showEditor();
-  if (action === "history") showHistory();
+  if (action === "create") currentUser ? showEditor() : showLogin();
+  if (action === "history" || action === "dashboard") showHistory();
+  if (action === "login") showLogin();
+  if (action === "logout") {
+    fetch("/auth/logout", { method: "POST" }).finally(() => {
+      currentUser = null;
+      renderAuth();
+      showHome();
+    });
+  }
   if (action === "add-question") addQuestion();
   if (action === "remove-question") {
     const cards = document.querySelectorAll(".question-card");
@@ -426,16 +511,22 @@ document.addEventListener("click", (event) => {
     renumberQuestions();
   }
   const replayId = event.target.closest("[data-replay]")?.dataset.replay;
-  if (replayId && savedQuizzes.has(replayId)) replayQuiz(savedQuizzes.get(replayId));
+  if (replayId && savedQuizzes.has(replayId)) launchQuiz(replayId);
+  const editId = event.target.closest("[data-edit-quiz]")?.dataset.editQuiz;
+  if (editId && savedQuizzes.has(editId)) showEditor(savedQuizzes.get(editId));
 });
 
 socket.on("connect", () => {
-  badge.textContent = "Онлайн";
-  badge.classList.remove("offline");
+  if (badge) {
+    badge.textContent = "Онлайн";
+    badge.classList.remove("offline");
+  }
 });
 socket.on("disconnect", () => {
-  badge.textContent = "Нет связи";
-  badge.classList.add("offline");
+  if (badge) {
+    badge.textContent = "Нет связи";
+    badge.classList.add("offline");
+  }
 });
 socket.on("game:lobby", renderLobby);
 socket.on("game:question", renderQuestion);
@@ -451,4 +542,14 @@ socket.on("game:closed", () => {
   notify("Ведущий закрыл комнату");
 });
 
-showHome();
+loadAuth().then(() => {
+  const params = new URLSearchParams(location.search);
+  if (params.get("login") === "success") {
+    history.replaceState({}, "", "/");
+    showHistory();
+  } else {
+    if (params.get("login") === "error") notify("Не удалось войти через Google");
+    history.replaceState({}, "", "/");
+    showHome();
+  }
+});

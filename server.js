@@ -1,7 +1,9 @@
 const path = require("path");
 const express = require("express");
 const http = require("http");
+const crypto = require("crypto");
 const { Server } = require("socket.io");
+const { OAuth2Client } = require("google-auth-library");
 const { createStorage } = require("./storage");
 
 const app = express();
@@ -14,20 +16,148 @@ const io = new Server(server, {
 const PORT = process.env.PORT || 3000;
 const rooms = new Map();
 const storage = createStorage(process.env.DATABASE_URL);
+const SESSION_COOKIE = "quiz_turan_session";
+const OAUTH_STATE_COOKIE = "quiz_turan_oauth_state";
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || "";
+const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET || "";
+const AUTH_CALLBACK_URL = process.env.AUTH_CALLBACK_URL || "";
 
 app.disable("x-powered-by");
+app.set("trust proxy", 1);
 app.use(express.json({ limit: "1mb" }));
 app.get("/health", (_req, res) => res.json({ ok: true, rooms: rooms.size, storage: storage.kind }));
 
-app.get("/api/history", async (req, res) => {
-  const hostToken = cleanText(req.get("x-host-token"), 100);
-  if (hostToken.length < 16) return res.status(401).json({ error: "Неизвестный ведущий" });
+function parseCookies(header = "") {
+  return Object.fromEntries(header.split(";").map((item) => {
+    const index = item.indexOf("=");
+    if (index < 0) return ["", ""];
+    return [item.slice(0, index).trim(), decodeURIComponent(item.slice(index + 1))];
+  }).filter(([key]) => key));
+}
+
+function signSession(payload) {
+  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const signature = crypto.createHmac("sha256", SESSION_SECRET).update(body).digest("base64url");
+  return `${body}.${signature}`;
+}
+
+function verifySession(token) {
   try {
-    const quizzes = await storage.getHistory(hostToken);
+    const [body, signature] = String(token || "").split(".");
+    if (!body || !signature) return null;
+    const expected = crypto.createHmac("sha256", SESSION_SECRET).update(body).digest("base64url");
+    if (signature.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) return null;
+    const payload = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
+    return payload.exp > Date.now() ? payload : null;
+  } catch {
+    return null;
+  }
+}
+
+function requestUser(req) {
+  return verifySession(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
+}
+
+function requireAuth(req, res, next) {
+  const user = requestUser(req);
+  if (!user) return res.status(401).json({ error: "Войдите в аккаунт ведущего" });
+  req.user = user;
+  next();
+}
+
+function setCookie(res, name, value, options = {}) {
+  const parts = [`${name}=${encodeURIComponent(value)}`, `Path=${options.path || "/"}`];
+  if (options.httpOnly !== false) parts.push("HttpOnly");
+  parts.push(`SameSite=${options.sameSite || "Lax"}`);
+  if (options.secure !== false && process.env.NODE_ENV === "production") parts.push("Secure");
+  if (options.maxAge !== undefined) parts.push(`Max-Age=${options.maxAge}`);
+  res.append("Set-Cookie", parts.join("; "));
+}
+
+function oauthRedirectUri(req) {
+  return AUTH_CALLBACK_URL || `${req.protocol}://${req.get("host")}/auth/google/callback`;
+}
+
+function googleClient(req) {
+  return new OAuth2Client(GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, oauthRedirectUri(req));
+}
+
+app.get("/auth/google", (req, res) => {
+  if (!GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) return res.status(503).send("Google OAuth ещё не настроен");
+  const state = crypto.randomBytes(24).toString("hex");
+  setCookie(res, OAUTH_STATE_COOKIE, state, { maxAge: 600, path: "/auth/google/callback" });
+  const client = googleClient(req);
+  res.redirect(client.generateAuthUrl({
+    access_type: "online",
+    scope: ["openid", "email", "profile"],
+    state,
+    prompt: "select_account"
+  }));
+});
+
+app.get("/auth/google/callback", async (req, res) => {
+  try {
+    const cookies = parseCookies(req.headers.cookie);
+    if (!req.query.state || req.query.state !== cookies[OAUTH_STATE_COOKIE]) throw new Error("Некорректное состояние авторизации");
+    const client = googleClient(req);
+    const { tokens } = await client.getToken(String(req.query.code || ""));
+    const ticket = await client.verifyIdToken({ idToken: tokens.id_token, audience: GOOGLE_CLIENT_ID });
+    const profile = ticket.getPayload();
+    if (!profile?.sub || !profile.email || !profile.email_verified) throw new Error("Google не подтвердил адрес почты");
+    const user = await storage.upsertUser({
+      googleSub: profile.sub,
+      email: profile.email,
+      name: profile.name || profile.email,
+      avatarUrl: profile.picture || ""
+    });
+    const session = signSession({ ...user, exp: Date.now() + 30 * 24 * 60 * 60 * 1000 });
+    setCookie(res, SESSION_COOKIE, session, { maxAge: 30 * 24 * 60 * 60 });
+    setCookie(res, OAUTH_STATE_COOKIE, "", { maxAge: 0, path: "/auth/google/callback" });
+    res.redirect("/?login=success");
+  } catch (error) {
+    console.error("Ошибка Google OAuth:", error.message);
+    res.redirect("/?login=error");
+  }
+});
+
+app.post("/auth/logout", (_req, res) => {
+  setCookie(res, SESSION_COOKIE, "", { maxAge: 0 });
+  res.json({ ok: true });
+});
+
+app.get("/api/me", (req, res) => {
+  const user = requestUser(req);
+  res.json({ user: user ? { id: user.id, email: user.email, name: user.name, avatarUrl: user.avatarUrl } : null, oauthConfigured: Boolean(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET) });
+});
+
+app.get("/api/quizzes", requireAuth, async (req, res) => {
+  try {
+    const quizzes = await storage.getDashboard(req.user.id);
     res.json({ quizzes, persistent: storage.kind === "postgres" });
   } catch (error) {
-    console.error("Не удалось загрузить историю:", error);
-    res.status(503).json({ error: "История временно недоступна" });
+    console.error("Не удалось загрузить кабинет:", error);
+    res.status(503).json({ error: "Кабинет временно недоступен" });
+  }
+});
+
+app.post("/api/quizzes", requireAuth, async (req, res) => {
+  try {
+    const quiz = normalizeQuiz(req.body);
+    const id = await storage.saveQuiz(req.user.id, quiz);
+    res.status(201).json({ id, quiz });
+  } catch (error) {
+    res.status(400).json({ error: error.message || "Не удалось сохранить викторину" });
+  }
+});
+
+app.put("/api/quizzes/:id", requireAuth, async (req, res) => {
+  try {
+    const quiz = normalizeQuiz(req.body);
+    const id = await storage.saveQuiz(req.user.id, quiz, cleanText(req.params.id, 100));
+    res.json({ id, quiz });
+  } catch (error) {
+    res.status(400).json({ error: error.message || "Не удалось обновить викторину" });
   }
 });
 
@@ -122,6 +252,7 @@ function clientQuestion(question, index, total, endsAt) {
 }
 
 function beginQuestion(room, index) {
+  if (!room || room.closed || rooms.get(room.pin) !== room) return;
   clearTimeout(room.timer);
   room.questionIndex = index;
   room.phase = "question";
@@ -141,7 +272,7 @@ function beginQuestion(room, index) {
 }
 
 function revealResults(room) {
-  if (!room || room.phase !== "question") return;
+  if (!room || room.closed || rooms.get(room.pin) !== room || room.phase !== "question") return;
   clearTimeout(room.timer);
   room.phase = "results";
   const question = room.quiz.questions[room.questionIndex];
@@ -164,8 +295,11 @@ function revealResults(room) {
 }
 
 function finishGame(room) {
+  if (!room || room.closed || rooms.get(room.pin) !== room) return;
   clearTimeout(room.timer);
+  clearTimeout(room.expiryTimer);
   room.phase = "finished";
+  room.closed = true;
   const leaderboard = publicPlayers(room);
   io.to(room.pin).emit("game:finished", {
     title: room.quiz.title,
@@ -178,27 +312,65 @@ function finishGame(room) {
       console.error("Не удалось сохранить результаты:", error);
     });
   }
+  rooms.delete(room.pin);
+  for (const socketId of room.players.keys()) {
+    const playerSocket = io.sockets.sockets.get(socketId);
+    if (playerSocket) playerSocket.data.pin = null;
+  }
+  const hostSocket = io.sockets.sockets.get(room.hostId);
+  if (hostSocket) hostSocket.data.pin = null;
 }
 
 function findHostedRoom(socket) {
   return [...rooms.values()].find((room) => room.hostId === socket.id);
 }
 
+function closeRoom(room, notify = true) {
+  if (!room || room.closed) return;
+  room.closed = true;
+  clearTimeout(room.timer);
+  clearTimeout(room.expiryTimer);
+  rooms.delete(room.pin);
+  if (notify) io.to(room.pin).emit("game:closed");
+}
+
+io.use((socket, next) => {
+  socket.data.user = verifySession(parseCookies(socket.handshake.headers.cookie)[SESSION_COOKIE]);
+  next();
+});
+
 io.on("connection", (socket) => {
+  socket.on("host:close", () => {
+    const room = findHostedRoom(socket);
+    if (room) closeRoom(room);
+    socket.data.pin = null;
+  });
+
+  socket.on("player:leave", () => {
+    const room = rooms.get(socket.data.pin);
+    if (!room) return;
+    room.players.delete(socket.id);
+    room.answers.delete(socket.id);
+    socket.leave(room.pin);
+    socket.data.pin = null;
+    if (room.phase === "lobby") emitLobby(room);
+    if (room.phase === "question" && room.players.size > 0 && room.answers.size >= room.players.size) {
+      setTimeout(() => revealResults(room), 200);
+    }
+  });
+
   socket.on("host:create", async (payload, respond = () => {}) => {
     try {
+      if (!socket.data.user) return respond({ ok: false, error: "Войдите в аккаунт ведущего" });
       const previousRoom = findHostedRoom(socket);
       if (previousRoom) {
-        clearTimeout(previousRoom.timer);
         socket.to(previousRoom.pin).emit("game:closed");
         socket.leave(previousRoom.pin);
-        rooms.delete(previousRoom.pin);
+        closeRoom(previousRoom, false);
       }
-      const quiz = normalizeQuiz(payload);
-      const hostToken = cleanText(payload?.hostToken, 100);
-      if (hostToken.length < 16) throw new Error("Не удалось определить ведущего");
-      const requestedQuizId = cleanText(payload?.quizId, 100);
-      const quizId = await storage.saveQuiz(hostToken, quiz, requestedQuizId);
+      const quizId = cleanText(payload?.quizId, 100);
+      const quiz = await storage.getQuiz(socket.data.user.id, quizId);
+      if (!quiz) throw new Error("Викторина не найдена или принадлежит другому ведущему");
       const pin = createPin();
       const room = {
         pin,
@@ -213,8 +385,11 @@ io.on("connection", (socket) => {
         endsAt: 0,
         players: new Map(),
         answers: new Map(),
-        timer: null
+        timer: null,
+        expiryTimer: null,
+        closed: false
       };
+      room.expiryTimer = setTimeout(() => closeRoom(room), 2 * 60 * 60 * 1000);
       rooms.set(pin, room);
       socket.join(pin);
       socket.data.role = "host";
@@ -249,11 +424,15 @@ io.on("connection", (socket) => {
   socket.on("host:start", async () => {
     const room = findHostedRoom(socket);
     if (!room || room.phase !== "lobby" || room.players.size === 0) return;
+    // Reserve the transition before awaiting storage so repeated clicks cannot
+    // create several sessions or start the first question more than once.
+    room.phase = "starting";
     try {
       room.sessionId = await storage.createSession(room.quizId, room.pin);
     } catch (error) {
       console.error("Не удалось создать запись игровой сессии:", error);
     }
+    if (room.closed || rooms.get(room.pin) !== room) return;
     beginQuestion(room, 0);
   });
 
@@ -314,9 +493,7 @@ io.on("connection", (socket) => {
     const room = rooms.get(pin);
     if (!room) return;
     if (room.hostId === socket.id) {
-      clearTimeout(room.timer);
-      io.to(pin).emit("game:closed");
-      rooms.delete(pin);
+      closeRoom(room);
       return;
     }
     const player = room.players.get(socket.id);
@@ -328,5 +505,5 @@ io.on("connection", (socket) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`Quiz Live запущен на http://localhost:${PORT}`);
+  console.log(`Quiz by Turan University запущен на http://localhost:${PORT}`);
 });

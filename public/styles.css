@@ -37,6 +37,9 @@ button { cursor: pointer; }
 .connection.offline { color: #9f3131; background: #ffe9e9; }
 .header-actions { display: flex; align-items: center; gap: 12px; }
 .history-link { border: 0; color: var(--ink); background: transparent; font-size: 13px; font-weight: 800; padding: 8px 10px; }
+.user-pill { display: flex; align-items: center; gap: 9px; border: 0; background: white; border-radius: 999px; padding: 5px 11px 5px 5px; font-size: 12px; font-weight: 800; box-shadow: 0 5px 20px rgba(45,26,103,.08); }
+.user-pill img { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; }
+.logout-link { border: 0; background: transparent; color: var(--muted); font-size: 12px; font-weight: 700; }
 .app { max-width: 1180px; margin: auto; padding: 40px 28px 80px; }
 
 .hero { min-height: 590px; display: grid; grid-template-columns: 1.2fr .8fr; align-items: center; gap: 80px; }
@@ -82,6 +85,13 @@ textarea { resize: vertical; }
 .answer-edit > input[type="radio"] { width: 18px; margin: 0 10px 0 0; accent-color: var(--purple); }
 .text-fields { margin-top: 17px; }
 .editor-actions { display: flex; justify-content: space-between; gap: 14px; }
+.save-actions { display: flex; gap: 10px; }
+.login-card { max-width: 520px; margin: 70px auto; padding: 46px; text-align: center; }
+.login-card h1 { font-size: 38px; margin: 10px 0 14px; }
+.login-card p { color: var(--muted); line-height: 1.7; margin: 0 0 26px; }
+.google-button { display: inline-flex; align-items: center; gap: 12px; }
+.google-mark { width: 24px; height: 24px; border-radius: 50%; background: white; color: #4285f4; display: grid; place-items: center; font-weight: 800; }
+.quiz-actions { display: flex; gap: 9px; flex-wrap: wrap; justify-content: flex-end; }
 
 .game-shell { min-height: 670px; display: grid; align-content: center; text-align: center; }
 .pin-label { color: var(--muted); font-size: 14px; font-weight: 700; }
@@ -172,5 +182,8 @@ textarea { resize: vertical; }
   .text-answer-form { flex-direction: column; }
   .podium-place { width: 30%; font-size: 13px; }
   .history-card-head { align-items: stretch; flex-direction: column; }
+  .quiz-actions, .save-actions { flex-direction: column; }
+  .header-actions .user-pill span, .logout-link { display: none; }
+  .brand { font-size: 14px; }
   .session-row summary { grid-template-columns: 1fr; }
 }

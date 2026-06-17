@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: quiz-live
+    name: quiz-by-turan-university
     runtime: node
     plan: free
     buildCommand: npm install
@@ -9,3 +9,19 @@ services:
     envVars:
       - key: NODE_VERSION
         value: 20
+      - key: DATABASE_URL
+        fromDatabase:
+          name: quiz-by-turan-university-db
+          property: connectionString
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: AUTH_CALLBACK_URL
+        sync: false
+
+databases:
+  - name: quiz-by-turan-university-db
+    plan: free

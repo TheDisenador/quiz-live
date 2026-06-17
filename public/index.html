@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#5b21b6">
-  <title>Quiz Live — интерактивные викторины</title>
+  <title>Quiz by Turan University</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
@@ -16,11 +16,11 @@
 
   <header class="topbar">
     <button class="brand" data-action="home" aria-label="На главную">
-      <span class="brand-mark">Q</span>
-      <span>Quiz Live</span>
+      <span class="brand-mark">T</span>
+      <span>Quiz by Turan University</span>
     </button>
-    <div class="header-actions">
-      <button class="history-link" data-action="history">История</button>
+    <div class="header-actions" id="authArea">
+      <button class="history-link" data-action="login">Войти ведущему</button>
       <span id="connectionBadge" class="connection">Онлайн</span>
     </div>
   </header>
@@ -72,7 +72,10 @@
         <div id="questionList" class="question-list"></div>
         <div class="editor-actions">
           <button type="button" class="button button-ghost" data-action="add-question">+ Добавить вопрос</button>
-          <button type="submit" class="button button-primary">Создать комнату</button>
+          <div class="save-actions">
+            <button type="submit" name="mode" value="save" class="button button-ghost">Сохранить</button>
+            <button type="submit" name="mode" value="start" class="button button-primary">Сохранить и запустить</button>
+          </div>
         </div>
         <p class="form-error" data-error></p>
       </form>
