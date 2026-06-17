@@ -2,6 +2,7 @@ const path = require("path");
 const express = require("express");
 const http = require("http");
 const { Server } = require("socket.io");
+const { createStorage } = require("./storage");
 
 const app = express();
 const server = http.createServer(app);
@@ -12,10 +13,25 @@ const io = new Server(server, {
 
 const PORT = process.env.PORT || 3000;
 const rooms = new Map();
+const storage = createStorage(process.env.DATABASE_URL);
 
 app.disable("x-powered-by");
+app.use(express.json({ limit: "1mb" }));
+app.get("/health", (_req, res) => res.json({ ok: true, rooms: rooms.size, storage: storage.kind }));
+
+app.get("/api/history", async (req, res) => {
+  const hostToken = cleanText(req.get("x-host-token"), 100);
+  if (hostToken.length < 16) return res.status(401).json({ error: "Неизвестный ведущий" });
+  try {
+    const quizzes = await storage.getHistory(hostToken);
+    res.json({ quizzes, persistent: storage.kind === "postgres" });
+  } catch (error) {
+    console.error("Не удалось загрузить историю:", error);
+    res.status(503).json({ error: "История временно недоступна" });
+  }
+});
+
 app.use(express.static(path.join(__dirname, "public")));
-app.get("/health", (_req, res) => res.json({ ok: true, rooms: rooms.size }));
 
 function cleanText(value, max = 200) {
   return String(value ?? "").trim().slice(0, max);
@@ -150,10 +166,18 @@ function revealResults(room) {
 function finishGame(room) {
   clearTimeout(room.timer);
   room.phase = "finished";
+  const leaderboard = publicPlayers(room);
   io.to(room.pin).emit("game:finished", {
     title: room.quiz.title,
-    leaderboard: publicPlayers(room)
+    leaderboard
   });
+  if (room.sessionId && !room.resultSaved) {
+    room.resultSaved = true;
+    storage.finishSession(room.sessionId, leaderboard).catch((error) => {
+      room.resultSaved = false;
+      console.error("Не удалось сохранить результаты:", error);
+    });
+  }
 }
 
 function findHostedRoom(socket) {
@@ -161,13 +185,27 @@ function findHostedRoom(socket) {
 }
 
 io.on("connection", (socket) => {
-  socket.on("host:create", (payload, respond = () => {}) => {
+  socket.on("host:create", async (payload, respond = () => {}) => {
     try {
+      const previousRoom = findHostedRoom(socket);
+      if (previousRoom) {
+        clearTimeout(previousRoom.timer);
+        socket.to(previousRoom.pin).emit("game:closed");
+        socket.leave(previousRoom.pin);
+        rooms.delete(previousRoom.pin);
+      }
       const quiz = normalizeQuiz(payload);
+      const hostToken = cleanText(payload?.hostToken, 100);
+      if (hostToken.length < 16) throw new Error("Не удалось определить ведущего");
+      const requestedQuizId = cleanText(payload?.quizId, 100);
+      const quizId = await storage.saveQuiz(hostToken, quiz, requestedQuizId);
       const pin = createPin();
       const room = {
         pin,
         quiz,
+        quizId,
+        sessionId: null,
+        resultSaved: false,
         hostId: socket.id,
         phase: "lobby",
         questionIndex: -1,
@@ -208,9 +246,14 @@ io.on("connection", (socket) => {
     emitLobby(room);
   });
 
-  socket.on("host:start", () => {
+  socket.on("host:start", async () => {
     const room = findHostedRoom(socket);
     if (!room || room.phase !== "lobby" || room.players.size === 0) return;
+    try {
+      room.sessionId = await storage.createSession(room.quizId, room.pin);
+    } catch (error) {
+      console.error("Не удалось создать запись игровой сессии:", error);
+    }
     beginQuestion(room, 0);
   });
 

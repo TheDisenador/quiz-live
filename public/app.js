@@ -2,12 +2,20 @@ const socket = io();
 const app = document.querySelector("#app");
 const toast = document.querySelector("#toast");
 const badge = document.querySelector("#connectionBadge");
+const HOST_TOKEN_KEY = "quiz-live-host-token";
+
+let hostToken = localStorage.getItem(HOST_TOKEN_KEY);
+if (!hostToken) {
+  hostToken = crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  localStorage.setItem(HOST_TOKEN_KEY, hostToken);
+}
 
 let role = null;
 let currentPin = null;
 let questionCounter = 0;
 let timerId = null;
 let progress = { answered: 0, totalPlayers: 0 };
+let savedQuizzes = new Map();
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>'"]/g, (char) => ({
@@ -34,17 +42,101 @@ function showHome() {
   document.querySelector("#joinForm").addEventListener("submit", joinGame);
 }
 
-function showEditor() {
+function showEditor(quiz = null) {
   useTemplate("#editorTemplate");
   questionCounter = 0;
-  addQuestion({
-    prompt: "",
-    answers: ["", "", "", ""],
-    correctIndex: 0,
-    duration: 20,
-    points: 1000
-  });
+  if (quiz) {
+    document.querySelector('#quizForm [name="title"]').value = quiz.title;
+    quiz.questions.forEach((question) => addQuestion(question));
+  } else {
+    addQuestion({
+      prompt: "",
+      answers: ["", "", "", ""],
+      correctIndex: 0,
+      duration: 20,
+      points: 1000
+    });
+  }
   document.querySelector("#quizForm").addEventListener("submit", createGame);
+}
+
+async function showHistory() {
+  clearInterval(timerId);
+  app.innerHTML = `
+    <section class="history-shell">
+      <div class="section-heading">
+        <div><span class="eyebrow">Кабинет ведущего</span><h1>История игр</h1></div>
+        <button class="button button-primary" data-action="create">Новая викторина</button>
+      </div>
+      <div class="history-loading card">Загружаем историю…</div>
+    </section>`;
+
+  try {
+    const response = await fetch("/api/history", { headers: { "x-host-token": hostToken } });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Не удалось загрузить историю");
+    savedQuizzes = new Map(data.quizzes.map((item) => [item.id, item]));
+    renderHistory(data);
+  } catch (error) {
+    app.querySelector(".history-loading").innerHTML = `
+      <h2>История пока недоступна</h2>
+      <p>${escapeHtml(error.message)}</p>
+      <button class="button button-ghost" data-action="home">На главную</button>`;
+  }
+}
+
+function renderHistory(data) {
+  const container = app.querySelector(".history-loading");
+  if (!data.quizzes.length) {
+    container.innerHTML = `
+      <div class="empty-icon">⌁</div>
+      <h2>Здесь появятся ваши игры</h2>
+      <p>Создайте викторину и проведите первую комнату — итоговый рейтинг сохранится автоматически.</p>
+      <button class="button button-primary" data-action="create">Создать викторину</button>`;
+    return;
+  }
+
+  container.className = "history-list";
+  container.innerHTML = data.quizzes.map((item) => `
+    <article class="history-card card">
+      <div class="history-card-head">
+        <div>
+          <span class="history-date">Создана ${formatDate(item.createdAt)}</span>
+          <h2>${escapeHtml(item.title)}</h2>
+          <p>${item.quiz.questions.length} ${plural(item.quiz.questions.length, "вопрос", "вопроса", "вопросов")} · ${item.sessions.length} ${plural(item.sessions.length, "игра", "игры", "игр")}</p>
+        </div>
+        <button class="button button-primary" data-replay="${escapeHtml(item.id)}">Запустить снова</button>
+      </div>
+      ${item.sessions.length ? `<div class="session-list">${item.sessions.map(sessionMarkup).join("")}</div>` : `<p class="no-sessions">Эту викторину ещё не проводили до конца.</p>`}
+    </article>`).join("");
+}
+
+function sessionMarkup(session) {
+  const winner = session.results?.[0];
+  return `
+    <details class="session-row">
+      <summary>
+        <span><strong>${formatDate(session.finishedAt)}</strong><small>PIN ${escapeHtml(session.pin)}</small></span>
+        <span>${session.results.length} ${plural(session.results.length, "участник", "участника", "участников")}</span>
+        <span>${winner ? `🏆 ${escapeHtml(winner.name)} · ${winner.score}` : "Без результатов"}</span>
+      </summary>
+      <div class="session-results">${leaderboardMarkup(session.results || [])}</div>
+    </details>`;
+}
+
+function formatDate(value) {
+  if (!value) return "—";
+  return new Intl.DateTimeFormat("ru-RU", {
+    day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit"
+  }).format(new Date(value));
+}
+
+function plural(number, one, few, many) {
+  const mod10 = number % 10;
+  const mod100 = number % 100;
+  if (mod10 === 1 && mod100 !== 11) return one;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few;
+  return many;
 }
 
 function addQuestion(data = {}) {
@@ -121,10 +213,24 @@ function createGame(event) {
   const error = event.currentTarget.querySelector("[data-error]");
   error.textContent = "";
   role = "host";
-  socket.emit("host:create", serializeQuiz(event.currentTarget), (response) => {
+  socket.emit("host:create", { ...serializeQuiz(event.currentTarget), hostToken }, (response) => {
     if (!response.ok) {
       role = null;
       error.textContent = response.error;
+      return;
+    }
+    currentPin = response.pin;
+  });
+}
+
+function replayQuiz(item) {
+  role = "host";
+  app.innerHTML = `<section class="game-shell"><div class="status-card card"><h1>Создаём комнату…</h1></div></section>`;
+  socket.emit("host:create", { ...item.quiz, quizId: item.id, hostToken }, (response) => {
+    if (!response.ok) {
+      role = null;
+      notify(response.error);
+      showHistory();
       return;
     }
     currentPin = response.pin;
@@ -311,6 +417,7 @@ document.addEventListener("click", (event) => {
   const action = event.target.closest("[data-action]")?.dataset.action;
   if (action === "home") showHome();
   if (action === "create") showEditor();
+  if (action === "history") showHistory();
   if (action === "add-question") addQuestion();
   if (action === "remove-question") {
     const cards = document.querySelectorAll(".question-card");
@@ -318,6 +425,8 @@ document.addEventListener("click", (event) => {
     event.target.closest(".question-card").remove();
     renumberQuestions();
   }
+  const replayId = event.target.closest("[data-replay]")?.dataset.replay;
+  if (replayId && savedQuizzes.has(replayId)) replayQuiz(savedQuizzes.get(replayId));
 });
 
 socket.on("connect", () => {
