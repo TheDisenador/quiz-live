@@ -25,6 +25,7 @@ body {
 button, input, textarea, select { font: inherit; }
 button { cursor: pointer; }
 .is-hidden { display: none !important; }
+.is-hidden { display: none !important; }
 
 .ambient { position: fixed; border-radius: 999px; filter: blur(2px); pointer-events: none; z-index: -1; }
 .ambient-one { width: 420px; height: 420px; background: rgba(109,61,245,.11); top: -180px; right: -80px; }
@@ -49,6 +50,8 @@ button { cursor: pointer; }
 .card { background: var(--card); border: 1px solid rgba(80,56,150,.09); box-shadow: var(--shadow); border-radius: 28px; backdrop-filter: blur(16px); }
 .join-card { position: relative; padding: 38px; display: grid; gap: 18px; }
 .join-card h2 { font-size: 30px; margin: 4px 0 8px; }
+.invite-copy:empty { display: none; }
+.invite-copy { margin: -4px 0 2px; color: var(--muted); line-height: 1.55; }
 .join-orbit { position: absolute; right: -26px; top: -34px; width: 84px; height: 84px; border-radius: 50%; background: var(--lime); display: grid; place-items: center; font-size: 42px; font-weight: 800; transform: rotate(9deg); }
 label { display: grid; gap: 8px; color: #504b65; font-size: 13px; font-weight: 700; }
 input, textarea, select { width: 100%; border: 1px solid #ded9ed; color: var(--ink); background: white; border-radius: 13px; padding: 13px 15px; outline: none; transition: .18s; }
@@ -97,6 +100,10 @@ textarea { resize: vertical; }
 .pin-label { color: var(--muted); font-size: 14px; font-weight: 700; }
 .pin { font-size: clamp(54px, 9vw, 108px); letter-spacing: .08em; margin: 4px 0 8px; line-height: 1; }
 .room-title { color: var(--muted); font-size: 19px; margin: 0 0 35px; }
+.invite-link { width: min(680px, 100%); margin: 0 auto 30px; padding: 20px; text-align: left; }
+.invite-link > span { display: block; margin-bottom: 10px; color: var(--muted); font-size: 14px; font-weight: 700; }
+.invite-row { display: flex; gap: 10px; }
+.invite-row input { min-width: 0; background: #f7f5fb; color: var(--ink); }
 .player-cloud { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; min-height: 100px; max-width: 760px; margin: 0 auto 34px; }
 .player-chip { background: white; border: 1px solid #e4dfef; box-shadow: 0 7px 20px rgba(45,26,103,.07); border-radius: 999px; padding: 11px 17px; font-weight: 700; }
 .player-chip.offline { opacity: .45; }
@@ -173,6 +180,7 @@ textarea { resize: vertical; }
   .feature-strip { grid-template-columns: 1fr; margin-top: 65px; }
   .join-card { padding: 28px; }
   .join-orbit { right: 14px; top: -45px; }
+  .invite-row { flex-direction: column; }
   .field-grid.three, .media-grid, .answer-editor-grid, .result-layout { grid-template-columns: 1fr; }
   .section-heading { align-items: center; }
   .section-heading h1 { font-size: 35px; }

@@ -67,12 +67,20 @@ function useTemplate(id) {
   app.replaceChildren(document.querySelector(id).content.cloneNode(true));
 }
 
-function showHome() {
+function showHome(invitePin = "") {
   leaveActiveSession();
   role = null;
   currentPin = null;
   useTemplate("#homeTemplate");
-  document.querySelector("#joinForm").addEventListener("submit", joinGame);
+  const joinForm = document.querySelector("#joinForm");
+  const normalizedPin = /^\d{6}$/.test(String(invitePin)) ? String(invitePin) : "";
+  if (normalizedPin) {
+    joinForm.elements.pin.value = normalizedPin;
+    joinForm.querySelector("[data-pin-field]").classList.add("is-hidden");
+    joinForm.querySelector("h2").textContent = "Войти в викторину";
+    joinForm.querySelector("[data-invite-copy]").innerHTML = `PIN <strong>${escapeHtml(normalizedPin)}</strong> уже указан. Введите только имя.`;
+  }
+  joinForm.addEventListener("submit", joinGame);
 }
 
 function showLogin() {
@@ -330,16 +338,35 @@ function joinGame(event) {
 function renderLobby(data) {
   currentPin = data.pin;
   if (role === "host") {
+    const inviteUrl = new URL("/", location.origin);
+    inviteUrl.searchParams.set("pin", data.pin);
     app.innerHTML = `
       <section class="game-shell">
         <span class="pin-label">Подключайтесь на этом сайте по PIN</span>
         <h1 class="pin">${escapeHtml(data.pin)}</h1>
         <p class="room-title">${escapeHtml(data.title)}</p>
+        <div class="invite-link card">
+          <span>Или отправьте участникам ссылку</span>
+          <div class="invite-row">
+            <input value="${escapeHtml(inviteUrl.toString())}" readonly aria-label="Ссылка для участников">
+            <button class="button button-ghost" type="button" data-copy-invite>Копировать</button>
+          </div>
+        </div>
         <div class="player-cloud">
           ${data.players.map((p) => `<span class="player-chip ${p.connected ? "" : "offline"}">${escapeHtml(p.name)}</span>`).join("") || "<span class=\"waiting-copy\">Ждём первых участников…</span>"}
         </div>
         <button class="button button-primary button-large" data-start ${data.players.length ? "" : "disabled"}>Начать игру · ${data.players.length}</button>
       </section>`;
+    app.querySelector("[data-copy-invite]").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(inviteUrl.toString());
+        notify("Ссылка для участников скопирована");
+      } catch {
+        const input = app.querySelector('[aria-label="Ссылка для участников"]');
+        input.select();
+        notify("Выделили ссылку — скопируйте её вручную");
+      }
+    });
     app.querySelector("[data-start]").addEventListener("click", (event) => {
       event.currentTarget.disabled = true;
       event.currentTarget.textContent = "Запускаем…";
@@ -544,12 +571,13 @@ socket.on("game:closed", () => {
 
 loadAuth().then(() => {
   const params = new URLSearchParams(location.search);
+  const invitePin = params.get("pin") || "";
   if (params.get("login") === "success") {
     history.replaceState({}, "", "/");
     showHistory();
   } else {
     if (params.get("login") === "error") notify("Не удалось войти через Google");
-    history.replaceState({}, "", "/");
-    showHome();
+    if (params.has("login")) history.replaceState({}, "", invitePin ? `/?pin=${encodeURIComponent(invitePin)}` : "/");
+    showHome(invitePin);
   }
 });

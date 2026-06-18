@@ -34,13 +34,14 @@
       <div class="hero-copy">
         <span class="eyebrow">Играем вместе, где бы вы ни были</span>
         <h1>Вопросы, азарт<br>и немного магии</h1>
-        <p>Создайте живую викторину с фото и видео или подключитесь к игре по PIN-коду.</p>
+        <p>Создайте живую викторину с фото и видео или подключитесь к игре по PIN-коду или ссылке.</p>
         <button class="button button-primary button-large" data-action="create">Создать викторину</button>
       </div>
       <form id="joinForm" class="join-card card">
         <div class="join-orbit">?</div>
         <h2>Войти в игру</h2>
-        <label>PIN комнаты
+        <p class="invite-copy" data-invite-copy></p>
+        <label data-pin-field>PIN комнаты
           <input name="pin" inputmode="numeric" maxlength="6" placeholder="123456" required autocomplete="one-time-code">
         </label>
         <label>Ваше имя
@@ -52,7 +53,7 @@
     </section>
     <section class="feature-strip">
       <article><span>01</span><h3>Создайте</h3><p>Добавьте вопросы, ответы и медиа.</p></article>
-      <article><span>02</span><h3>Пригласите</h3><p>Покажите участникам PIN комнаты.</p></article>
+      <article><span>02</span><h3>Пригласите</h3><p>Отправьте ссылку или покажите PIN комнаты.</p></article>
       <article><span>03</span><h3>Играйте</h3><p>Смотрите результаты в реальном времени.</p></article>
     </section>
   </template>
